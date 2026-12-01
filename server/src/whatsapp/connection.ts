@@ -1,6 +1,7 @@
 import makeWASocket, {
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   downloadMediaMessage,
   areJidsSameUser,
   jidNormalizedUser,
@@ -9,6 +10,7 @@ import makeWASocket, {
   type Contact,
   type WAMessage,
   type WASocket,
+  type WAVersion,
 } from "baileys";
 import { Boom } from "@hapi/boom";
 import { mkdirSync } from "node:fs";
@@ -70,6 +72,19 @@ const logger = pino({ level: "warn" });
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_RECONNECT_DELAY_MS = 60_000;
 
+/**
+ * The WhatsApp Web revision to announce. WhatsApp rejects revisions it has
+ * retired with a 405 on connect, and the one Baileys pins in its repo lags
+ * behind by weeks — so ask web.whatsapp.com for the live revision first and
+ * use Baileys' pin only when that lookup fails.
+ */
+async function currentWaVersion(): Promise<WAVersion> {
+  const live = await fetchLatestWaWebVersion();
+  if (live.isLatest) return live.version;
+  logger.warn({ err: live.error }, "could not read the live WhatsApp Web revision");
+  return (await fetchLatestBaileysVersion()).version;
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
@@ -111,7 +126,7 @@ export class WhatsApp {
 
   async start(): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(join(this.dataDir, "auth"));
-    const { version } = await fetchLatestBaileysVersion();
+    const version = await currentWaVersion();
 
     const sock = makeWASocket({
       version,
