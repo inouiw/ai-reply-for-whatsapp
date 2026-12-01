@@ -1,6 +1,7 @@
 import makeWASocket, {
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   downloadMediaMessage,
   areJidsSameUser,
   jidNormalizedUser,
@@ -9,6 +10,7 @@ import makeWASocket, {
   type Contact,
   type WAMessage,
   type WASocket,
+  type WAVersion,
 } from "baileys";
 import { Boom } from "@hapi/boom";
 import { mkdirSync } from "node:fs";
@@ -69,6 +71,34 @@ const logger = pino({ level: "warn" });
 /** Kill a stalled download; a re-upload round-trip via the phone can otherwise pend forever. */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_RECONNECT_DELAY_MS = 60_000;
+const VERSION_LOOKUP_TIMEOUT_MS = 10_000;
+
+/**
+ * The WhatsApp Web revision to announce. WhatsApp rejects revisions it has
+ * retired with a 405 on connect, and the one Baileys pins in its repo lags
+ * behind by weeks — so ask web.whatsapp.com for the live revision first and
+ * use Baileys' pin only when that lookup fails.
+ *
+ * Both lookups are bounded: a stalled request must not leave start() pending,
+ * or the reconnect loop would never retry. Null means neither answered in
+ * time, and the socket then falls back to the revision bundled with Baileys.
+ */
+async function currentWaVersion(): Promise<WAVersion | null> {
+  const live = await fetchLatestWaWebVersion({
+    signal: AbortSignal.timeout(VERSION_LOOKUP_TIMEOUT_MS),
+  });
+  if (live.isLatest) return live.version;
+  logger.warn({ err: live.error }, "could not read the live WhatsApp Web revision");
+  // This helper takes no abort signal, so race it against a timer instead.
+  // It never rejects (it reports failures in its result).
+  return new Promise<WAVersion | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), VERSION_LOOKUP_TIMEOUT_MS);
+    void fetchLatestBaileysVersion().then((pinned) => {
+      clearTimeout(timer);
+      resolve(pinned.version);
+    });
+  });
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -111,10 +141,10 @@ export class WhatsApp {
 
   async start(): Promise<void> {
     const { state, saveCreds } = await useMultiFileAuthState(join(this.dataDir, "auth"));
-    const { version } = await fetchLatestBaileysVersion();
+    const version = await currentWaVersion();
 
     const sock = makeWASocket({
-      version,
+      ...(version ? { version } : {}),
       auth: state,
       logger,
       // We approve every reply manually, so no automated read receipts.
