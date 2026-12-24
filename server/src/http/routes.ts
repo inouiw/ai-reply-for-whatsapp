@@ -53,6 +53,9 @@ const EXTENSION_BY_SUBTYPE: Record<string, string> = {
   flac: "flac",
 };
 
+/** Other document types stay octet-stream: the app opens them by extension, not by Content-Type. */
+const MIME_BY_EXT: Record<string, string> = { ...IMAGE_MIME_BY_EXT, pdf: "application/pdf" };
+
 export interface RouteContext {
   repo: Repo;
   whatsapp: WhatsApp;
@@ -74,7 +77,7 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     return { chats: repo.listChats() };
   });
 
-  // Images downloaded from WhatsApp, stored under DATA_DIR/media.
+  // Images and documents downloaded from WhatsApp, stored under DATA_DIR/media.
   app.get("/media/:file", async (req, reply) => {
     const { file } = req.params as { file: string };
     // Filenames are "<sanitized message id>.<ext>"; the anchored shape (no
@@ -94,7 +97,7 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
       throw new Error("Not found");
     }
     void reply
-      .header("Content-Type", IMAGE_MIME_BY_EXT[match[1]!] ?? "application/octet-stream")
+      .header("Content-Type", MIME_BY_EXT[match[1]!] ?? "application/octet-stream")
       .header("Cache-Control", "private, max-age=31536000, immutable");
     return reply.send(handle.createReadStream());
   });
@@ -127,6 +130,11 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
       chatName: repo.getChatName(id),
       isGroup: id.endsWith("@g.us"),
       history,
+      documents: history.flatMap((m) => {
+        if (m.media?.kind !== "document") return [];
+        const text = repo.getDocumentText(m.id);
+        return text ? [{ name: m.media.fileName, text }] : [];
+      }),
       prompt: body.prompt,
       previousDraft: previous?.draft,
     });

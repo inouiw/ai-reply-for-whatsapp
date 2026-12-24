@@ -1,5 +1,15 @@
 import type { proto, WAMessage } from "baileys";
-import type { Message } from "@ai-reply-for-whatsapp/shared";
+import type { Message, MessageMedia } from "@ai-reply-for-whatsapp/shared";
+
+/**
+ * WhatsApp nests some messages in an envelope: a document with a caption, and
+ * anything in a chat with disappearing messages. View-once envelopes are
+ * deliberately not opened — that content is not meant to be stored.
+ */
+export function unwrapMessage(m: proto.IMessage | null | undefined): proto.IMessage | null {
+  const inner = m?.ephemeralMessage?.message ?? m?.documentWithCaptionMessage?.message;
+  return inner ? unwrapMessage(inner) : (m ?? null);
+}
 
 /** Pull the human-readable text out of the many shapes a WhatsApp message can take. */
 function extractText(m: proto.IMessage | null | undefined): string | null {
@@ -12,6 +22,24 @@ function extractText(m: proto.IMessage | null | undefined): string | null {
     m.documentMessage?.caption ??
     null
   );
+}
+
+// url stays null until the download completes (see connection.deliver).
+function extractMedia(m: proto.IMessage | null): MessageMedia | null {
+  const image = m?.imageMessage;
+  if (image) {
+    return { kind: "image", url: null, width: image.width ?? null, height: image.height ?? null };
+  }
+  const document = m?.documentMessage;
+  if (document) {
+    return {
+      kind: "document",
+      url: null,
+      fileName: document.fileName?.trim() || document.title?.trim() || "Document",
+      size: document.fileLength == null ? null : Number(document.fileLength),
+    };
+  }
+  return null;
 }
 
 export interface ExtractedMessage {
@@ -28,11 +56,12 @@ export function extractMessages(raw: proto.IWebMessageInfo[]): ExtractedMessage[
     if (!key) continue;
     const chatId = key.remoteJid;
     if (!chatId || chatId === "status@broadcast") continue;
-    const imageMessage = info.message?.imageMessage;
-    const text = extractText(info.message);
-    // Keep picture messages (with or without caption); drop everything else
-    // textless — including explicit empty-string texts some clients send.
-    if (!text && !imageMessage) continue;
+    const content = unwrapMessage(info.message);
+    const media = extractMedia(content);
+    const text = extractText(content);
+    // Keep pictures and documents (with or without caption); drop everything
+    // else textless — including explicit empty-string texts some clients send.
+    if (!text && !media) continue;
     const fromMe = key.fromMe === true;
     const sender = fromMe ? "me" : (key.participant ?? chatId);
     const ts =
@@ -48,15 +77,7 @@ export function extractMessages(raw: proto.IWebMessageInfo[]): ExtractedMessage[
         fromMe,
         text: text ?? "",
         timestamp: ts,
-        // url stays null until the download completes (see connection.deliver).
-        media: imageMessage
-          ? {
-              kind: "image",
-              url: null,
-              width: imageMessage.width ?? null,
-              height: imageMessage.height ?? null,
-            }
-          : null,
+        media,
       },
       // For 1:1 chats the sender's push name doubles as the chat name.
       chatName: !fromMe && !chatId.endsWith("@g.us") ? (info.pushName ?? null) : null,

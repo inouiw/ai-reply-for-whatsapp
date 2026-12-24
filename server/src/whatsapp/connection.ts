@@ -18,7 +18,8 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import pino from "pino";
 import { IMAGE_EXT_BY_MIME, type ConnectionStatus, type Message } from "@ai-reply-for-whatsapp/shared";
-import { extractMessages, type ExtractedMessage } from "./handlers.js";
+import { documentExtension, extractPdfText } from "./documents.js";
+import { extractMessages, unwrapMessage, type ExtractedMessage } from "./handlers.js";
 
 export interface NameEntry {
   id: string;
@@ -39,8 +40,10 @@ export interface WhatsAppEvents {
    * signal was a per-message read receipt; null means the whole chat.
    */
   onRead: (chatId: string, messageIds: string[] | null) => void;
-  /** A message's image finished downloading; `file` is the name under DATA_DIR/media. */
+  /** A message's attachment finished downloading; `file` is the name under DATA_DIR/media. */
   onMediaReady: (chatId: string, messageId: string, file: string) => void;
+  /** Text was extracted from a downloaded PDF. Fires after onMediaReady. */
+  onDocumentText: (messageId: string, text: string) => void;
 }
 
 /**
@@ -70,6 +73,8 @@ const logger = pino({ level: "warn" });
 
 /** Kill a stalled download; a re-upload round-trip via the phone can otherwise pend forever. */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+/** Downloads are buffered in memory and WhatsApp allows 2 GB documents; larger ones are listed but not fetched. */
+const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
 const MAX_RECONNECT_DELAY_MS = 60_000;
 const VERSION_LOOKUP_TIMEOUT_MS = 10_000;
 
@@ -120,9 +125,9 @@ export class WhatsApp {
   private sock: WASocket | null = null;
   private mediaDir: string;
   /**
-   * Serializes image downloads: one at a time, so a reconnect burst of image
+   * Serializes media downloads: one at a time, so a reconnect burst of media
    * messages cannot fan out into unbounded parallel CDN fetches, each
-   * buffering a whole image in memory. The chain never rejects (every link
+   * buffering a whole file in memory. The chain never rejects (every link
    * catches), so one failed download cannot poison the queue.
    */
   private downloadChain: Promise<void> = Promise.resolve();
@@ -326,7 +331,7 @@ export class WhatsApp {
   /**
    * Stores and broadcasts the message immediately — before any media I/O —
    * so read receipts arriving moments later find the row, and batch order is
-   * preserved. The image (if any) downloads afterwards on a serial queue and
+   * preserved. The attachment (if any) downloads afterwards on a serial queue and
    * is attached via onMediaReady.
    */
   private deliver({ message, chatName, info }: ExtractedMessage): void {
@@ -338,16 +343,20 @@ export class WhatsApp {
       logger.error({ err: error, messageId: message.id }, "failed to store incoming message");
       return;
     }
-    if (message.media?.kind === "image") {
-      this.downloadChain = this.downloadChain
-        .then(() => this.downloadImage(info, message))
-        .catch((error: unknown) => {
-          logger.warn({ err: error, messageId: message.id }, "image download failed");
-        });
+    const media = message.media;
+    if (!media) return;
+    if (media.kind === "document" && (media.size ?? 0) > MAX_DOCUMENT_BYTES) {
+      logger.warn({ messageId: message.id, size: media.size }, "document too large, not downloaded");
+      return;
     }
+    this.downloadChain = this.downloadChain
+      .then(() => this.downloadMedia(info, message))
+      .catch((error: unknown) => {
+        logger.warn({ err: error, messageId: message.id }, "media download failed");
+      });
   }
 
-  private async downloadImage(info: WAMessage, message: Message): Promise<void> {
+  private async downloadMedia(info: WAMessage, message: Message): Promise<void> {
     const buffer = await withTimeout(
       downloadMediaMessage(
         info,
@@ -362,11 +371,22 @@ export class WhatsApp {
       DOWNLOAD_TIMEOUT_MS,
       `download of ${message.id}`,
     );
-    const mimetype = info.message?.imageMessage?.mimetype ?? "";
-    const extension = IMAGE_EXT_BY_MIME[mimetype] ?? "jpg";
+    const content = unwrapMessage(info.message);
+    const extension =
+      message.media?.kind === "document"
+        ? documentExtension(message.media.fileName, content?.documentMessage?.mimetype)
+        : (IMAGE_EXT_BY_MIME[content?.imageMessage?.mimetype ?? ""] ?? "jpg");
     const file = `${message.id.replace(/[^A-Za-z0-9_-]/g, "")}.${extension}`;
     await writeFile(join(this.mediaDir, file), buffer);
     this.events.onMediaReady(message.chatId, message.id, file);
+    if (message.media?.kind === "document" && extension === "pdf") {
+      const result = await extractPdfText(buffer);
+      if (!result.ok) {
+        logger.warn({ err: result.error, messageId: message.id }, "could not read PDF text");
+      } else if (result.text) {
+        this.events.onDocumentText(message.id, result.text);
+      }
+    }
   }
 
   /**

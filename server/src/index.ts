@@ -74,7 +74,7 @@ const whatsapp: WhatsApp = new WhatsApp(config.DATA_DIR, {
       live.broadcast({ type: "read", chatId });
     }
   },
-  // Fired when an image download completes — possibly long after the message
+  // Fired when an attachment download completes — possibly long after the message
   // row was inserted, and also on a redelivery that repairs an earlier
   // failed download.
   onMediaReady: (chatId, messageId, file) => {
@@ -84,6 +84,9 @@ const whatsapp: WhatsApp = new WhatsApp(config.DATA_DIR, {
       // The message vanished (pruned) before its download finished.
       rmSync(join(config.DATA_DIR, "media", file), { force: true });
     }
+  },
+  onDocumentText: (messageId, text) => {
+    repo.setDocumentText(messageId, text);
   },
 });
 

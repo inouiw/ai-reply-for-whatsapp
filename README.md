@@ -144,12 +144,13 @@ After changing `app/.env`, restart Metro with `npx expo start --clear`.
 | `API_TOKEN` | generated into `DATA_DIR/api-token` | Token the app must send (at least 16 characters) |
 | `HOST` | `127.0.0.1` | Interface to listen on; `0.0.0.0` opens it to the LAN |
 | `DATA_DIR` | `./data` | WhatsApp session, database and media |
-| `CONTEXT_MESSAGES` | `20` | Recent messages given to Claude per draft |
+| `CONTEXT_MESSAGES` | `20` | Recent messages given to Claude per draft, including the text of PDFs among them |
 | `RETENTION_DAYS` | `90` | Delete messages older than this (`0` keeps everything) |
 
 ## Notes
 
-- Recordings are sent to the transcription API (Groq by default); messages and your instructions are sent to the Anthropic API.
+- Recordings are sent to the transcription API (Groq by default); messages, the text of PDFs shared in the chat, and your instructions are sent to the Anthropic API.
+- Documents up to 50 MB are downloaded and can be opened in the app. Claude only sees the text of PDFs, not scans or other file types.
 - Messages that arrive while the server is offline are delivered when it reconnects. After about 14 days offline, or if your phone doesn't open WhatsApp for about 14 days, WhatsApp unlinks the server and you have to scan the QR code again.
 
 ---

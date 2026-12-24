@@ -28,6 +28,7 @@ export default function RootLayout() {
       >
         <Stack.Screen name="index" options={{ title: "Chats" }} />
         <Stack.Screen name="chat/[id]" options={{ title: "" }} />
+        <Stack.Screen name="document" options={{ title: "" }} />
       </Stack>
     </QueryClientProvider>
   );
