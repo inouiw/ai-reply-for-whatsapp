@@ -13,7 +13,8 @@ export const isPreviewable = (file: File) => PREVIEWABLE.has(extensionOf(file.ur
 /** The sender's file name, made safe as a path and given the extension the server stored. */
 function localName(fileName: string, storedName: string): string {
   const extension = extensionOf(storedName);
-  const clean = fileName.replace(/[^\p{L}\p{N} ._()-]/gu, "_").replace(/^\.+/, "") || "Document";
+  // NFC: names from macOS often carry umlauts as letter + combining mark.
+  const clean = fileName.normalize("NFC").replace(/[^\p{L}\p{N} ._()-]/gu, "_").replace(/^\.+/, "") || "Document";
   const stem = extensionOf(clean) === extension ? clean.slice(0, -(extension.length + 1)) : clean;
   return `${stem.slice(0, 80) || "Document"}.${extension}`;
 }

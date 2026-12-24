@@ -73,6 +73,10 @@ const logger = pino({ level: "warn" });
 
 /** Kill a stalled download; a re-upload round-trip via the phone can otherwise pend forever. */
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+/** Documents can be far larger than photos (see MAX_DOCUMENT_BYTES). */
+const DOCUMENT_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
+/** Parsing runs on the download queue, so a PDF that never finishes would block it. */
+const PDF_TEXT_TIMEOUT_MS = 30_000;
 /** Downloads are buffered in memory and WhatsApp allows 2 GB documents; larger ones are listed but not fetched. */
 const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
 const MAX_RECONNECT_DELAY_MS = 60_000;
@@ -352,7 +356,7 @@ export class WhatsApp {
     this.downloadChain = this.downloadChain
       .then(() => this.downloadMedia(info, message))
       .catch((error: unknown) => {
-        logger.warn({ err: error, messageId: message.id }, "media download failed");
+        logger.warn({ err: error, messageId: message.id }, "media processing failed");
       });
   }
 
@@ -368,7 +372,7 @@ export class WhatsApp {
           reuploadRequest: this.sock!.updateMediaMessage,
         },
       ),
-      DOWNLOAD_TIMEOUT_MS,
+      message.media?.kind === "document" ? DOCUMENT_DOWNLOAD_TIMEOUT_MS : DOWNLOAD_TIMEOUT_MS,
       `download of ${message.id}`,
     );
     const content = unwrapMessage(info.message);
@@ -380,7 +384,11 @@ export class WhatsApp {
     await writeFile(join(this.mediaDir, file), buffer);
     this.events.onMediaReady(message.chatId, message.id, file);
     if (message.media?.kind === "document" && extension === "pdf") {
-      const result = await extractPdfText(buffer);
+      const result = await withTimeout(
+        extractPdfText(buffer),
+        PDF_TEXT_TIMEOUT_MS,
+        `reading PDF text of ${message.id}`,
+      );
       if (!result.ok) {
         logger.warn({ err: result.error, messageId: message.id }, "could not read PDF text");
       } else if (result.text) {
