@@ -23,13 +23,16 @@ CREATE TABLE IF NOT EXISTS messages (
   sender      TEXT NOT NULL,
   sender_name TEXT,
   from_me     INTEGER NOT NULL DEFAULT 0,
-  text        TEXT NOT NULL,             -- '' for picture-only messages
+  text        TEXT NOT NULL,             -- '' for media without a caption
   timestamp   INTEGER NOT NULL,          -- unix millis
   read        INTEGER NOT NULL DEFAULT 0, -- read on the phone (incoming only)
-  media_kind  TEXT,                      -- 'image'; set at insert time
+  media_kind  TEXT,                      -- 'image' | 'document'; set at insert time
   media_path  TEXT,                      -- filename under DATA_DIR/media, set once downloaded
   media_width  INTEGER,
-  media_height INTEGER
+  media_height INTEGER,
+  media_name   TEXT,                     -- original file name (documents)
+  media_size   INTEGER,                  -- bytes (documents)
+  media_text   TEXT                      -- text extracted from a PDF, for drafting
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages (chat_id, timestamp);
 
