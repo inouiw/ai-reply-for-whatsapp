@@ -35,7 +35,7 @@ export function useLiveFeed(): void {
           } else if (parsed.type === "read") {
             void queryClient.invalidateQueries({ queryKey: ["chats"] });
           } else if (parsed.type === "media") {
-            // An image finished downloading — refresh that chat's bubbles
+            // An attachment finished downloading — refresh that chat's bubbles
             // (and the list, whose preview may flip to "📷 Photo").
             void queryClient.invalidateQueries({ queryKey: ["messages", parsed.chatId] });
             void queryClient.invalidateQueries({ queryKey: ["chats"] });
