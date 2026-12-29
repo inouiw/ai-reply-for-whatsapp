@@ -13,20 +13,33 @@ export interface Chat {
   unansweredCount: number;
 }
 
-/** An image attached to a message, downloaded and re-served by the backend. */
-export interface MessageMedia {
-  /** Discriminator for future media types (video, sticker, …). */
-  kind: "image";
+interface DownloadedMedia {
   /**
    * Server-relative URL, e.g. "/media/ABC123.jpg" — prefix with the API base.
    * Null while the download is still pending or has failed; a later
    * redelivery or retry can fill it in (announced via a "media" live event).
    */
   url: string | null;
+}
+
+export interface ImageMedia extends DownloadedMedia {
+  kind: "image";
   /** Pixel dimensions when WhatsApp supplied them, for aspect-ratio layout. */
   width: number | null;
   height: number | null;
 }
+
+/** A file sent as a WhatsApp document (PDF, Word, …). */
+export interface DocumentMedia extends DownloadedMedia {
+  kind: "document";
+  /** Name chosen by the sender — display only, never a safe path. */
+  fileName: string;
+  /** Size in bytes, when WhatsApp supplied it. */
+  size: number | null;
+}
+
+/** An attachment, downloaded and re-served by the backend. */
+export type MessageMedia = ImageMedia | DocumentMedia;
 
 export interface Message {
   id: string;
@@ -36,9 +49,9 @@ export interface Message {
   /** Display name of the sender, when known. */
   senderName: string | null;
   fromMe: boolean;
-  /** Message text or image caption; empty string for a picture-only message. */
+  /** Message text or media caption; empty string for media without a caption. */
   text: string;
-  /** Attached image, when the message carried one. */
+  /** Attached image or document, when the message carried one. */
   media: MessageMedia | null;
   /** Unix millis. */
   timestamp: number;

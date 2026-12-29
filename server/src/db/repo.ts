@@ -2,9 +2,26 @@ import Database from "better-sqlite3";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Chat, Draft, DraftStatus, Message } from "@ai-reply-for-whatsapp/shared";
+import type { Chat, Draft, DraftStatus, Message, MessageMedia } from "@ai-reply-for-whatsapp/shared";
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+interface MediaColumns {
+  media_kind: string | null;
+  media_path: string | null;
+  media_width: number | null;
+  media_height: number | null;
+  media_name: string | null;
+  media_size: number | null;
+}
+
+function toMedia(r: MediaColumns): MessageMedia | null {
+  if (!r.media_kind) return null;
+  const url = r.media_path ? `/media/${r.media_path}` : null;
+  return r.media_kind === "document"
+    ? { kind: "document", url, fileName: r.media_name ?? "Document", size: r.media_size }
+    : { kind: "image", url, width: r.media_width, height: r.media_height };
+}
 
 export class Repo {
   private db: Database.Database;
@@ -40,6 +57,9 @@ export class Repo {
     addMessageCol("media_path", "TEXT");
     addMessageCol("media_width", "INTEGER");
     addMessageCol("media_height", "INTEGER");
+    addMessageCol("media_name", "TEXT");
+    addMessageCol("media_size", "INTEGER");
+    addMessageCol("media_text", "TEXT");
   }
 
   upsertChat(id: string, name: string | null, isGroup: boolean, lastMessageAt: number): void {
@@ -81,12 +101,14 @@ export class Repo {
   }
 
   insertMessage(m: Message): void {
+    const image = m.media?.kind === "image" ? m.media : null;
+    const document = m.media?.kind === "document" ? m.media : null;
     this
       .stmt(
         `INSERT OR IGNORE INTO messages
            (id, chat_id, sender, sender_name, from_me, text, timestamp, read,
-            media_kind, media_width, media_height)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            media_kind, media_width, media_height, media_name, media_size)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         m.id,
@@ -99,8 +121,10 @@ export class Repo {
         // Own messages need no read tracking; mark them read from the start.
         m.fromMe ? 1 : 0,
         m.media?.kind ?? null,
-        m.media?.width ?? null,
-        m.media?.height ?? null,
+        image?.width ?? null,
+        image?.height ?? null,
+        document?.fileName ?? null,
+        document?.size ?? null,
       );
   }
 
@@ -115,6 +139,18 @@ export class Repo {
       .stmt(`UPDATE messages SET media_path = ? WHERE id = ?`)
       .run(mediaPath, messageId);
     return info.changes > 0;
+  }
+
+  setDocumentText(messageId: string, text: string): void {
+    this.stmt(`UPDATE messages SET media_text = ? WHERE id = ?`).run(text, messageId);
+  }
+
+  /** Extracted document text, or null when there is none. Kept out of `Message` so it never bloats the app's payloads. */
+  getDocumentText(messageId: string): string | null {
+    const row = this.stmt(`SELECT media_text FROM messages WHERE id = ?`).get(messageId) as
+      | { media_text: string | null }
+      | undefined;
+    return row?.media_text ?? null;
   }
 
   /**
@@ -160,7 +196,9 @@ export class Repo {
                 -- chats.name only remains as a fallback for legacy rows.
                 COALESCE(ct.name, NULLIF(c.name, ''), '') AS name,
                 c.is_group, c.last_message_at,
-                (SELECT CASE WHEN m.text = '' AND m.media_kind IS NOT NULL
+                (SELECT CASE WHEN m.text = '' AND m.media_kind = 'document'
+                             THEN '📄 ' || COALESCE(m.media_name, 'Document')
+                             WHEN m.text = '' AND m.media_kind IS NOT NULL
                              THEN '📷 Photo' ELSE m.text END
                  FROM messages m WHERE m.chat_id = c.id
                  ORDER BY m.timestamp DESC LIMIT 1) AS last_text,
@@ -188,7 +226,7 @@ export class Repo {
   }
 
   listMessages(chatId: string, limit: number): Message[] {
-    interface Row {
+    interface Row extends MediaColumns {
       id: string;
       chat_id: string;
       sender: string;
@@ -196,16 +234,13 @@ export class Repo {
       from_me: number;
       text: string;
       timestamp: number;
-      media_kind: string | null;
-      media_path: string | null;
-      media_width: number | null;
-      media_height: number | null;
     }
     const rows = this
       .stmt(
         `SELECT * FROM (
            SELECT m.id, m.chat_id, m.sender, m.from_me, m.text, m.timestamp,
                   m.media_kind, m.media_path, m.media_width, m.media_height,
+                  m.media_name, m.media_size,
                   -- Current tiered contact name first (address book > push),
                   -- else the push name that came with this message.
                   COALESCE(ct.name, NULLIF(m.sender_name, '')) AS sender_name
@@ -223,14 +258,7 @@ export class Repo {
       fromMe: r.from_me === 1,
       text: r.text,
       timestamp: r.timestamp,
-      media: r.media_kind
-        ? {
-            kind: "image",
-            url: r.media_path ? `/media/${r.media_path}` : null,
-            width: r.media_width,
-            height: r.media_height,
-          }
-        : null,
+      media: toMedia(r),
     }));
   }
 
@@ -272,7 +300,7 @@ export class Repo {
   }
 
   /** Returns the number of pruned messages and their media filenames, so the
-   *  caller can delete the image files that just became orphans. */
+   *  caller can delete the media files that just became orphans. */
   pruneOlderThan(cutoffMillis: number): { removed: number; mediaPaths: string[] } {
     const mediaPaths = (
       this

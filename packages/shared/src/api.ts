@@ -55,5 +55,5 @@ export type LiveEvent =
   | { type: "connection"; status: ConnectionStatus }
   /** The chat was read on the phone — unanswered badges may have changed. */
   | { type: "read"; chatId: string }
-  /** A message's image finished downloading — its media.url is now set. */
+  /** A message's attachment finished downloading — its media.url is now set. */
   | { type: "media"; chatId: string; messageId: string };
