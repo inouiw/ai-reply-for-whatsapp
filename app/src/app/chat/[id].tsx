@@ -11,10 +11,11 @@ import {
   View,
 } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
-import type { Draft } from "@ai-reply-for-whatsapp/shared";
-import { useCreateDraft, useMessages, useSend } from "../../api/queries";
+import type { Draft, Message } from "@ai-reply-for-whatsapp/shared";
+import { useCreateDraft, useMessages, useReact, useSend } from "../../api/queries";
 import { useSpeech } from "../../speech/use-speech";
 import { MessageBubble } from "../../components/message-bubble";
+import { ReactionPicker } from "../../components/reaction-picker";
 
 export default function ChatScreen() {
   const { id, name } = useLocalSearchParams<{ id: string; name?: string }>();
@@ -23,13 +24,18 @@ export default function ChatScreen() {
   const { data: messagesData } = useMessages(chatId);
   const createDraft = useCreateDraft(chatId);
   const send = useSend(chatId);
+  const react = useReact(chatId);
   const speech = useSpeech();
 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editedText, setEditedText] = useState("");
+  /** The long-pressed message, while the emoji picker is open for it. */
+  const [reactingTo, setReactingTo] = useState<Message | null>(null);
   const listRef = useRef<FlatList>(null);
   /** Id of the newest message the list last auto-scrolled to. */
   const lastScrolledId = useRef<string | null>(null);
+  /** Whether the list was scrolled to its end when the user last moved it. */
+  const atEnd = useRef(true);
 
   const messages = messagesData?.messages ?? [];
 
@@ -77,20 +83,45 @@ export default function ChatScreen() {
         ref={listRef}
         data={messages}
         keyExtractor={(m) => m.id}
-        renderItem={({ item }) => <MessageBubble message={item} isGroup={chatId.endsWith("@g.us")} />}
+        renderItem={({ item }) => (
+          <MessageBubble
+            message={item}
+            isGroup={chatId.endsWith("@g.us")}
+            onReact={() => setReactingTo(item)}
+          />
+        )}
         contentContainerStyle={styles.list}
-        onContentSizeChange={() => {
+        scrollEventThrottle={16}
+        onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+          atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 20;
+        }}
+        onContentSizeChange={(_width, height) => {
           // Jump to the end only when a message actually arrived (or on first
-          // layout). Re-measurements caused by background refetches must not
+          // layout), or to stay there when the last bubble grows, e.g. by a
+          // reaction. Other re-measurements caused by background refetches must not
           // move the list — and must never yank the user out of history.
           const lastId = messages[messages.length - 1]?.id ?? null;
-          if (lastId && lastId !== lastScrolledId.current) {
+          if (lastId && (lastId !== lastScrolledId.current || atEnd.current)) {
             lastScrolledId.current = lastId;
-            listRef.current?.scrollToEnd({ animated: false });
+            // Not scrollToEnd: it computes from row heights measured before this
+            // change. Native code clamps the offset to the actual end.
+            listRef.current?.scrollToOffset({ offset: height, animated: false });
           }
         }}
       />
 
+      {reactingTo ? (
+        <ReactionPicker
+          current={reactingTo.reactions.find((r) => r.fromMe)?.emoji ?? null}
+          onSelect={(emoji) => {
+            react.mutate({ messageId: reactingTo.id, emoji });
+            setReactingTo(null);
+          }}
+          onClose={() => setReactingTo(null)}
+        />
+      ) : null}
+
+      {react.error ? <Text style={styles.error}>{String(react.error)}</Text> : null}
       {speech.error ? <Text style={styles.error}>{speech.error}</Text> : null}
       {createDraft.error ? <Text style={styles.error}>{String(createDraft.error)}</Text> : null}
       {send.error ? <Text style={styles.error}>{String(send.error)}</Text> : null}

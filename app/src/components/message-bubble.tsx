@@ -1,6 +1,6 @@
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
-import type { DocumentMedia, ImageMedia, Message } from "@ai-reply-for-whatsapp/shared";
+import type { DocumentMedia, ImageMedia, Message, Reaction } from "@ai-reply-for-whatsapp/shared";
 import { API_BASE_URL, AUTH_HEADERS } from "../config";
 
 // Bubbles max out at 82% of the screen; a fixed image width keeps rows stable.
@@ -29,7 +29,7 @@ function ImageAttachment({ media }: { media: ImageMedia }) {
   );
 }
 
-function DocumentAttachment({ media }: { media: DocumentMedia }) {
+function DocumentAttachment({ media, onLongPress }: { media: DocumentMedia; onLongPress: () => void }) {
   const router = useRouter();
   const { url, fileName, size } = media;
   const details = [size === null ? null : formatSize(size), url ? null : "not available"]
@@ -38,10 +38,11 @@ function DocumentAttachment({ media }: { media: DocumentMedia }) {
   return (
     <Pressable
       style={[styles.document, !url && styles.documentPending]}
-      disabled={!url}
       onPress={() => {
         if (url) router.push({ pathname: "/document", params: { url, name: fileName } });
       }}
+      // The inner pressable swallows the touch, so the bubble never sees it.
+      onLongPress={onLongPress}
       accessibilityRole="button"
       accessibilityLabel={`Open ${fileName}`}
     >
@@ -56,7 +57,25 @@ function DocumentAttachment({ media }: { media: DocumentMedia }) {
   );
 }
 
-export function MessageBubble({ message, isGroup }: { message: Message; isGroup: boolean }) {
+function Reactions({ reactions }: { reactions: Reaction[] }) {
+  const emojis = [...new Set(reactions.map((r) => r.emoji))].join("");
+  return (
+    <View style={styles.reactions}>
+      <Text style={styles.reactionsText}>
+        {reactions.length > 1 ? `${emojis} ${reactions.length}` : emojis}
+      </Text>
+    </View>
+  );
+}
+
+interface MessageBubbleProps {
+  message: Message;
+  isGroup: boolean;
+  /** Long press: the user wants to react to this message. */
+  onReact: () => void;
+}
+
+export function MessageBubble({ message, isGroup, onReact }: MessageBubbleProps) {
   const mine = message.fromMe;
   const time = new Date(message.timestamp).toLocaleTimeString([], {
     hour: "2-digit",
@@ -67,13 +86,24 @@ export function MessageBubble({ message, isGroup }: { message: Message; isGroup:
   const media = message.media;
   return (
     <View style={[styles.row, mine ? styles.rowMine : styles.rowTheirs]}>
-      <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
+      <Pressable
+        style={[
+          styles.bubble,
+          mine ? styles.bubbleMine : styles.bubbleTheirs,
+          message.reactions.length > 0 && styles.bubbleWithReactions,
+        ]}
+        onLongPress={onReact}
+        // A document has its own button, which an accessible parent would hide.
+        accessible={media?.kind !== "document"}
+        accessibilityHint="Long press to react"
+      >
         {senderLabel ? <Text style={styles.sender}>{senderLabel}</Text> : null}
         {media?.kind === "image" ? <ImageAttachment media={media} /> : null}
-        {media?.kind === "document" ? <DocumentAttachment media={media} /> : null}
+        {media?.kind === "document" ? <DocumentAttachment media={media} onLongPress={onReact} /> : null}
         {message.text ? <Text style={styles.text}>{message.text}</Text> : null}
         <Text style={styles.time}>{time}</Text>
-      </View>
+        {message.reactions.length > 0 ? <Reactions reactions={message.reactions} /> : null}
+      </Pressable>
     </View>
   );
 }
@@ -85,6 +115,21 @@ const styles = StyleSheet.create({
   bubble: { maxWidth: "82%", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 },
   bubbleMine: { backgroundColor: "#005c4b" },
   bubbleTheirs: { backgroundColor: "#202c33" },
+  // Leaves room for the reaction pill, which overlaps the bubble's bottom edge.
+  bubbleWithReactions: { marginBottom: 18 },
+  reactions: {
+    position: "absolute",
+    bottom: -18,
+    left: 8,
+    backgroundColor: "#202c33",
+    borderColor: "#0b141a",
+    borderWidth: 2,
+    borderRadius: 13,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  // The minimum width keeps "❤️", which iOS measures too narrow, from being clipped.
+  reactionsText: { color: "#8696a0", fontSize: 13, minWidth: 20, textAlign: "center" },
   sender: { color: "#53bdeb", fontSize: 12, fontWeight: "600", marginBottom: 2 },
   image: { width: IMAGE_WIDTH, maxWidth: "100%", borderRadius: 8, marginVertical: 2 },
   imagePending: { backgroundColor: "#101a20", alignItems: "center", justifyContent: "center" },

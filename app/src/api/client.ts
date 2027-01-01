@@ -3,6 +3,8 @@ import type {
   CreateDraftRequest,
   CreateDraftResponse,
   MessagesResponse,
+  ReactRequest,
+  ReactResponse,
   SendRequest,
   SendResponse,
   StatusResponse,
@@ -38,6 +40,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  react: (chatId: string, messageId: string, body: ReactRequest) =>
+    request<ReactResponse>(
+      `/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/reaction`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
   /**
    * Uploads a recording for transcription. `uri` is a local file URI from
    * expo-audio.

@@ -78,6 +78,7 @@ export function extractMessages(raw: proto.IWebMessageInfo[]): ExtractedMessage[
         text: text ?? "",
         timestamp: ts,
         media,
+        reactions: [],
       },
       // For 1:1 chats the sender's push name doubles as the chat name.
       chatName: !fromMe && !chatId.endsWith("@g.us") ? (info.pushName ?? null) : null,
