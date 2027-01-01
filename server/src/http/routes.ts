@@ -2,11 +2,12 @@ import type { FastifyInstance } from "fastify";
 import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { IMAGE_MIME_BY_EXT } from "@ai-reply-for-whatsapp/shared";
+import { IMAGE_MIME_BY_EXT, containsEmoji } from "@ai-reply-for-whatsapp/shared";
 import type {
   ChatsResponse,
   CreateDraftResponse,
   MessagesResponse,
+  ReactResponse,
   SendResponse,
   StatusResponse,
   TranscribeResponse,
@@ -35,6 +36,15 @@ const MessagesQuery = z.object({
 const SendBody = z.object({
   text: z.string().min(1),
   draftId: z.number().optional(),
+});
+
+const graphemes = new Intl.Segmenter();
+
+const ReactBody = z.object({
+  emoji: z
+    .string()
+    .refine((s) => containsEmoji(s) && [...graphemes.segment(s)].length === 1, "Expected a single emoji")
+    .nullable(),
 });
 
 /** Content-Type subtype → file extension accepted by Whisper-compatible APIs. */
@@ -156,6 +166,24 @@ export function registerRoutes(app: FastifyInstance, ctx: RouteContext): void {
     if (body.draftId) repo.setDraftStatus(body.draftId, "sent");
     live.broadcast({ type: "message", message });
     return { ok: true, message };
+  });
+
+  app.post("/chats/:id/messages/:messageId/reaction", async (req, reply): Promise<ReactResponse> => {
+    const { id, messageId } = req.params as { id: string; messageId: string };
+    const parsed = ReactBody.safeParse(req.body);
+    if (!parsed.success) {
+      reply.code(400);
+      throw new Error(parsed.error.message);
+    }
+    const message = repo.getMessageRef(messageId);
+    if (!message || message.chatId !== id) {
+      reply.code(404);
+      throw new Error("Message not found");
+    }
+    await whatsapp.react(message, parsed.data.emoji);
+    repo.setReaction(messageId, "me", parsed.data.emoji, Date.now());
+    live.broadcast({ type: "reaction", chatId: id, messageId });
+    return { ok: true };
   });
 
   app.post(

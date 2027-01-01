@@ -18,6 +18,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import pino from "pino";
 import { IMAGE_EXT_BY_MIME, type ConnectionStatus, type Message } from "@ai-reply-for-whatsapp/shared";
+import type { MessageRef } from "../db/repo.js";
 import { documentExtension, extractPdfText } from "./documents.js";
 import { extractMessages, unwrapMessage, type ExtractedMessage } from "./handlers.js";
 
@@ -44,6 +45,39 @@ export interface WhatsAppEvents {
   onMediaReady: (chatId: string, messageId: string, file: string) => void;
   /** Text was extracted from a downloaded PDF. Fires after onMediaReady. */
   onDocumentText: (messageId: string, text: string) => void;
+  /** Someone reacted to a message; a null emoji removes their reaction. */
+  onReaction: (reaction: ReactionEvent) => void;
+}
+
+export interface ReactionEvent {
+  messageId: string;
+  /** "me" or the JID of the person who reacted. */
+  sender: string;
+  emoji: string | null;
+  /** Unix millis. */
+  timestamp: number;
+}
+
+/**
+ * For people missing from a chat's synced contact data, WhatsApp delivers a
+ * masked phone number ("+49∙∙∙∙∙∙∙∙12") in the name field. That is no name, and
+ * storing it would shadow the real one.
+ */
+function realName(name: string | null | undefined): string | null {
+  const trimmed = name?.trim();
+  return trimmed && !/^\+[\d\s\u2219]*\u2219[\d\s\u2219]*$/.test(trimmed) ? trimmed : null;
+}
+
+function toReactionEvent(messageId: string, reaction: proto.IReaction): ReactionEvent | null {
+  const key = reaction.key;
+  const reactor = key?.participant || key?.remoteJid;
+  if (!key || !reactor) return null;
+  return {
+    messageId,
+    sender: key.fromMe ? "me" : jidNormalizedUser(reactor),
+    emoji: reaction.text || null,
+    timestamp: Number(reaction.senderTimestampMs ?? 0) || Date.now(),
+  };
 }
 
 /**
@@ -59,8 +93,8 @@ export interface WhatsAppEvents {
 function nameEntries(contacts: Partial<Contact>[]): NameEntry[] {
   const out: NameEntry[] = [];
   for (const c of contacts) {
-    const authoritative = c.name?.trim() || c.verifiedName?.trim();
-    const name = authoritative || c.notify?.trim();
+    const authoritative = realName(c.name) ?? realName(c.verifiedName);
+    const name = authoritative ?? realName(c.notify);
     if (!name) continue;
     for (const id of [c.id, c.lid, c.phoneNumber]) {
       if (id) out.push({ id, name, fromPush: !authoritative });
@@ -176,6 +210,13 @@ export class WhatsApp {
         this.reconnectAttempts = 0;
         this.status = "open";
         this.qr = null;
+        // Names the "message yourself" chat the way WhatsApp does.
+        const me = sock.user;
+        if (me) {
+          const name = me.name ? `${me.name} (You)` : "You";
+          const ids = [me.id, me.lid].flatMap((id) => (id ? [jidNormalizedUser(id)] : []));
+          this.events.onNames(ids.map((id) => ({ id, name, fromPush: true })));
+        }
         this.events.onConnection(this.status, null);
         console.log("WhatsApp connection established.");
       }
@@ -216,7 +257,7 @@ export class WhatsApp {
     sock.ev.on("messaging-history.set", ({ contacts, chats }) => {
       this.events.onNames(nameEntries(contacts));
       for (const chat of chats) {
-        const name = chat.name?.trim();
+        const name = realName(chat.name);
         const id = chat.id;
         if (id && name) this.events.onNames([{ id, name, fromPush: false }]);
       }
@@ -234,6 +275,14 @@ export class WhatsApp {
       for (const extracted of extractMessages(messages)) {
         this.deliver(extracted);
       }
+      // A reaction arriving in the same burst as its message (typically after
+      // a reconnect) is folded into the message instead of getting an event.
+      for (const { key, reactions } of messages) {
+        for (const reaction of reactions ?? []) this.emitReaction(key.id, reaction);
+      }
+    });
+    sock.ev.on("messages.reaction", (updates) => {
+      for (const { key, reaction } of updates) this.emitReaction(key.id, reaction);
     });
 
     // Reading a chat on the phone reaches the companion on three paths:
@@ -286,6 +335,21 @@ export class WhatsApp {
         if (update.id && update.unreadCount === 0) this.emitRead(update.id, null);
       }
     });
+  }
+
+  private emitReaction(messageId: string | null | undefined, reaction: proto.IReaction): void {
+    const event = messageId ? toReactionEvent(messageId, reaction) : null;
+    if (event) this.events.onReaction(event);
+  }
+
+  /**
+   * Phone-number JIDs for the given privacy LIDs, as far as known locally.
+   * (The opposite lookup can fall back to a network query, so it is no fit
+   * for bulk use.)
+   */
+  async phoneNumbersFor(lids: string[]): Promise<{ lid: string; pn: string }[]> {
+    const pairs = await this.sock?.signalRepository.lidMapping.getPNsForLIDs(lids);
+    return (pairs ?? []).map(({ lid, pn }) => ({ lid, pn: jidNormalizedUser(pn) }));
   }
 
   /** Exponential backoff (1 s doubling up to a minute), retrying failed starts too. */
@@ -411,6 +475,25 @@ export class WhatsApp {
     }
   }
 
+  /** Reacts to a message as me; a null emoji removes my reaction. */
+  async react(message: MessageRef, emoji: string | null): Promise<void> {
+    if (!this.sock || this.status !== "open") {
+      throw new Error("WhatsApp is not connected");
+    }
+    const needsParticipant = message.chatId.endsWith("@g.us") && !message.fromMe;
+    await this.sock.sendMessage(message.chatId, {
+      react: {
+        text: emoji ?? "",
+        key: {
+          remoteJid: message.chatId,
+          id: message.id,
+          fromMe: message.fromMe,
+          ...(needsParticipant ? { participant: message.sender } : {}),
+        },
+      },
+    });
+  }
+
   async send(chatId: string, text: string): Promise<Message> {
     if (!this.sock || this.status !== "open") {
       throw new Error("WhatsApp is not connected");
@@ -425,6 +508,7 @@ export class WhatsApp {
       text,
       timestamp: Date.now(),
       media: null,
+      reactions: [],
     };
   }
 }

@@ -39,6 +39,8 @@ export function useLiveFeed(): void {
             // (and the list, whose preview may flip to "📷 Photo").
             void queryClient.invalidateQueries({ queryKey: ["messages", parsed.chatId] });
             void queryClient.invalidateQueries({ queryKey: ["chats"] });
+          } else if (parsed.type === "reaction") {
+            void queryClient.invalidateQueries({ queryKey: ["messages", parsed.chatId] });
           } else if (parsed.type === "connection") {
             void queryClient.invalidateQueries({ queryKey: ["status"] });
           }

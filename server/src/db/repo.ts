@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Chat, Draft, DraftStatus, Message, MessageMedia } from "@ai-reply-for-whatsapp/shared";
+import type { Chat, Draft, DraftStatus, Message, MessageMedia, Reaction } from "@ai-reply-for-whatsapp/shared";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -21,6 +21,14 @@ function toMedia(r: MediaColumns): MessageMedia | null {
   return r.media_kind === "document"
     ? { kind: "document", url, fileName: r.media_name ?? "Document", size: r.media_size }
     : { kind: "image", url, width: r.media_width, height: r.media_height };
+}
+
+export interface MessageRef {
+  id: string;
+  chatId: string;
+  /** "me" or the author's JID. */
+  sender: string;
+  fromMe: boolean;
 }
 
 export class Repo {
@@ -45,6 +53,8 @@ export class Repo {
     if (!contactCols.some((c) => c.name === "from_push")) {
       this.db.exec(`ALTER TABLE contacts ADD COLUMN from_push INTEGER NOT NULL DEFAULT 0`);
     }
+    // Migration: masked phone numbers ("+49∙∙∙∙12") used to be stored as names.
+    this.db.exec(`DELETE FROM contacts WHERE name GLOB '+*∙*'`);
     // Migration: read tracking and image attachments arrived later.
     const messageCols = this.db.pragma("table_info(messages)") as { name: string }[];
     const addMessageCol = (name: string, ddl: string) => {
@@ -100,6 +110,25 @@ export class Repo {
       .run(id, trimmed, fromPush ? 1 : 0);
   }
 
+  /** The authoritative name for a JID/LID, or null when only a push name or nothing is known. */
+  getSavedName(id: string): string | null {
+    const row = this.stmt(`SELECT name FROM contacts WHERE id = ? AND from_push = 0`).get(id) as
+      | { name: string }
+      | undefined;
+    return row?.name ?? null;
+  }
+
+  /** Every person known by privacy LID, as a chat or as a contact. */
+  listLids(): string[] {
+    const rows = this
+      .stmt(
+        `SELECT id FROM contacts WHERE id LIKE '%@lid'
+         UNION SELECT id FROM chats WHERE id LIKE '%@lid'`,
+      )
+      .all() as { id: string }[];
+    return rows.map((r) => r.id);
+  }
+
   insertMessage(m: Message): void {
     const image = m.media?.kind === "image" ? m.media : null;
     const document = m.media?.kind === "document" ? m.media : null;
@@ -139,6 +168,49 @@ export class Repo {
       .stmt(`UPDATE messages SET media_path = ? WHERE id = ?`)
       .run(mediaPath, messageId);
     return info.changes > 0;
+  }
+
+  /** Chat, author and direction of a message — what WhatsApp needs to address it. */
+  getMessageRef(messageId: string): MessageRef | null {
+    const row = this.stmt(`SELECT chat_id, sender, from_me FROM messages WHERE id = ?`).get(messageId) as
+      | { chat_id: string; sender: string; from_me: number }
+      | undefined;
+    return row
+      ? { id: messageId, chatId: row.chat_id, sender: row.sender, fromMe: row.from_me === 1 }
+      : null;
+  }
+
+  /** Sets one person's reaction to a message; a null emoji removes it. */
+  setReaction(messageId: string, sender: string, emoji: string | null, timestamp: number): void {
+    if (emoji === null) {
+      this.stmt(`DELETE FROM reactions WHERE message_id = ? AND sender = ?`).run(messageId, sender);
+      return;
+    }
+    this
+      .stmt(
+        `INSERT INTO reactions (message_id, sender, emoji, timestamp) VALUES (?, ?, ?, ?)
+         ON CONFLICT(message_id, sender) DO UPDATE SET
+           emoji = excluded.emoji, timestamp = excluded.timestamp`,
+      )
+      .run(messageId, sender, emoji, timestamp);
+  }
+
+  /** Reactions to the chat's messages, grouped by message id. */
+  private reactionsByMessage(chatId: string): Map<string, Reaction[]> {
+    const rows = this
+      .stmt(
+        `SELECT r.message_id, r.sender, r.emoji
+         FROM reactions r JOIN messages m ON m.id = r.message_id
+         WHERE m.chat_id = ? ORDER BY r.timestamp`,
+      )
+      .all(chatId) as { message_id: string; sender: string; emoji: string }[];
+    const byMessage = new Map<string, Reaction[]>();
+    for (const r of rows) {
+      const reactions = byMessage.get(r.message_id) ?? [];
+      reactions.push({ emoji: r.emoji, fromMe: r.sender === "me" });
+      byMessage.set(r.message_id, reactions);
+    }
+    return byMessage;
   }
 
   setDocumentText(messageId: string, text: string): void {
@@ -250,6 +322,7 @@ export class Repo {
          ) ORDER BY timestamp ASC`,
       )
       .all(chatId, limit) as Row[];
+    const reactions = this.reactionsByMessage(chatId);
     return rows.map((r) => ({
       id: r.id,
       chatId: r.chat_id,
@@ -259,6 +332,7 @@ export class Repo {
       text: r.text,
       timestamp: r.timestamp,
       media: toMedia(r),
+      reactions: reactions.get(r.id) ?? [],
     }));
   }
 
@@ -308,6 +382,7 @@ export class Repo {
         .all(cutoffMillis) as { media_path: string }[]
     ).map((r) => r.media_path);
     const info = this.stmt(`DELETE FROM messages WHERE timestamp < ?`).run(cutoffMillis);
+    this.stmt(`DELETE FROM reactions WHERE message_id NOT IN (SELECT id FROM messages)`).run();
     this.stmt(`DELETE FROM drafts WHERE created_at < ?`).run(cutoffMillis);
     // A chat whose messages are all gone would linger in the inbox with no
     // preview, and drafting a reply there fails for lack of history.

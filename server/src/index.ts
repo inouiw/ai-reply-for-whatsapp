@@ -31,6 +31,26 @@ const transcriber = config.TRANSCRIBE_API_KEY
 const groupSubjectPending = new Set<string>();
 const GROUP_SUBJECT_RETRY_MS = 5 * 60 * 1000;
 
+/**
+ * WhatsApp syncs the address book by phone number, but most chats are
+ * addressed by privacy LID, and the two are not always linked in the contact
+ * data. Copies saved names over to the LIDs: for `changedPns` even when the LID
+ * has a name already (the contact was renamed), otherwise only to fill gaps.
+ */
+async function copySavedNames(lids: string[], changedPns?: Set<string>): Promise<void> {
+  const candidates = changedPns ? lids : lids.filter((lid) => !repo.getSavedName(lid));
+  if (candidates.length === 0) return;
+  for (const { lid, pn } of await whatsapp.phoneNumbersFor(candidates)) {
+    if (!changedPns || changedPns.has(pn)) repo.upsertContact(lid, repo.getSavedName(pn));
+  }
+}
+
+function copySavedNamesInBackground(lids: string[], changedPns?: Set<string>): void {
+  copySavedNames(lids, changedPns).catch((error: unknown) => {
+    app.log.warn({ err: error }, "could not copy contact names");
+  });
+}
+
 const whatsapp: WhatsApp = new WhatsApp(config.DATA_DIR, {
   onMessage: (message, chatName) => {
     const isGroup = message.chatId.endsWith("@g.us");
@@ -42,6 +62,9 @@ const whatsapp: WhatsApp = new WhatsApp(config.DATA_DIR, {
       repo.upsertContact(message.sender, message.senderName, true);
       if (chatName) repo.upsertContact(message.chatId, chatName, true);
     }
+    copySavedNamesInBackground(
+      [message.chatId, message.sender].filter((id) => id.endsWith("@lid")),
+    );
     // A group carries no push name, so look its subject up once, lazily.
     if (isGroup && !groupSubjectPending.has(message.chatId) && !repo.hasChatName(message.chatId)) {
       groupSubjectPending.add(message.chatId);
@@ -58,10 +81,15 @@ const whatsapp: WhatsApp = new WhatsApp(config.DATA_DIR, {
     live.broadcast({ type: "message", message });
   },
   onConnection: (status) => {
+    if (status === "open") copySavedNamesInBackground(repo.listLids());
     live.broadcast({ type: "connection", status });
   },
   onNames: (names) => {
     for (const { id, name, fromPush } of names) repo.upsertContact(id, name, fromPush);
+    const savedPns = names.flatMap(({ id, fromPush }) =>
+      !fromPush && id.endsWith("@s.whatsapp.net") ? [id] : [],
+    );
+    if (savedPns.length > 0) copySavedNamesInBackground(repo.listLids(), new Set(savedPns));
   },
   // Stored as a name rather than a chat row: `groups.upsert` fires for every
   // group you belong to, and those without messages shouldn't enter the inbox.
@@ -87,6 +115,16 @@ const whatsapp: WhatsApp = new WhatsApp(config.DATA_DIR, {
   },
   onDocumentText: (messageId, text) => {
     repo.setDocumentText(messageId, text);
+  },
+  onReaction: ({ messageId, sender, emoji, timestamp }) => {
+    const message = repo.getMessageRef(messageId);
+    // Reactions to messages from before this server's history have no row.
+    if (!message) return;
+    // In a 1:1 chat the other person may appear by phone number or by LID;
+    // the chat id stands for both, so a change never leaves a second row.
+    const isGroup = message.chatId.endsWith("@g.us");
+    repo.setReaction(messageId, sender === "me" || isGroup ? sender : message.chatId, emoji, timestamp);
+    live.broadcast({ type: "reaction", chatId: message.chatId, messageId });
   },
 });
 

@@ -11,10 +11,11 @@ import {
   View,
 } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
-import type { Draft } from "@ai-reply-for-whatsapp/shared";
-import { useCreateDraft, useMessages, useSend } from "../../api/queries";
+import type { Draft, Message } from "@ai-reply-for-whatsapp/shared";
+import { useCreateDraft, useMessages, useReact, useSend } from "../../api/queries";
 import { useSpeech } from "../../speech/use-speech";
 import { MessageBubble } from "../../components/message-bubble";
+import { ReactionPicker } from "../../components/reaction-picker";
 
 export default function ChatScreen() {
   const { id, name } = useLocalSearchParams<{ id: string; name?: string }>();
@@ -23,10 +24,13 @@ export default function ChatScreen() {
   const { data: messagesData } = useMessages(chatId);
   const createDraft = useCreateDraft(chatId);
   const send = useSend(chatId);
+  const react = useReact(chatId);
   const speech = useSpeech();
 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editedText, setEditedText] = useState("");
+  /** The long-pressed message, while the emoji picker is open for it. */
+  const [reactingTo, setReactingTo] = useState<Message | null>(null);
   const listRef = useRef<FlatList>(null);
   /** Id of the newest message the list last auto-scrolled to. */
   const lastScrolledId = useRef<string | null>(null);
@@ -77,7 +81,13 @@ export default function ChatScreen() {
         ref={listRef}
         data={messages}
         keyExtractor={(m) => m.id}
-        renderItem={({ item }) => <MessageBubble message={item} isGroup={chatId.endsWith("@g.us")} />}
+        renderItem={({ item }) => (
+          <MessageBubble
+            message={item}
+            isGroup={chatId.endsWith("@g.us")}
+            onReact={() => setReactingTo(item)}
+          />
+        )}
         contentContainerStyle={styles.list}
         onContentSizeChange={() => {
           // Jump to the end only when a message actually arrived (or on first
@@ -91,6 +101,18 @@ export default function ChatScreen() {
         }}
       />
 
+      {reactingTo ? (
+        <ReactionPicker
+          current={reactingTo.reactions.find((r) => r.fromMe)?.emoji ?? null}
+          onSelect={(emoji) => {
+            react.mutate({ messageId: reactingTo.id, emoji });
+            setReactingTo(null);
+          }}
+          onClose={() => setReactingTo(null)}
+        />
+      ) : null}
+
+      {react.error ? <Text style={styles.error}>{String(react.error)}</Text> : null}
       {speech.error ? <Text style={styles.error}>{speech.error}</Text> : null}
       {createDraft.error ? <Text style={styles.error}>{String(createDraft.error)}</Text> : null}
       {send.error ? <Text style={styles.error}>{String(send.error)}</Text> : null}

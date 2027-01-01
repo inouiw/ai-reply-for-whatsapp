@@ -38,6 +38,12 @@ export interface DocumentMedia extends DownloadedMedia {
   size: number | null;
 }
 
+/** An emoji someone put on a message. Everyone has at most one per message. */
+export interface Reaction {
+  emoji: string;
+  fromMe: boolean;
+}
+
 /** An attachment, downloaded and re-served by the backend. */
 export type MessageMedia = ImageMedia | DocumentMedia;
 
@@ -53,6 +59,8 @@ export interface Message {
   text: string;
   /** Attached image or document, when the message carried one. */
   media: MessageMedia | null;
+  /** Oldest first. */
+  reactions: Reaction[];
   /** Unix millis. */
   timestamp: number;
 }

@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages (chat_id, timestamp);
 
+-- One row per person and message: a new reaction replaces the earlier one.
+CREATE TABLE IF NOT EXISTS reactions (
+  message_id TEXT NOT NULL,
+  sender     TEXT NOT NULL,              -- 'me' or a JID, like messages.sender
+  emoji      TEXT NOT NULL,
+  timestamp  INTEGER NOT NULL,           -- unix millis
+  PRIMARY KEY (message_id, sender)
+);
+
 CREATE TABLE IF NOT EXISTS drafts (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_id    TEXT NOT NULL,

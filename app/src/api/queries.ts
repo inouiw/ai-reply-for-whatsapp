@@ -42,3 +42,14 @@ export function useSend(chatId: string) {
     },
   });
 }
+
+export function useReact(chatId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, emoji }: { messageId: string; emoji: string | null }) =>
+      api.react(chatId, messageId, { emoji }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["messages", chatId] });
+    },
+  });
+}
