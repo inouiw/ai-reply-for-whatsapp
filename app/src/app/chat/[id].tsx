@@ -34,6 +34,8 @@ export default function ChatScreen() {
   const listRef = useRef<FlatList>(null);
   /** Id of the newest message the list last auto-scrolled to. */
   const lastScrolledId = useRef<string | null>(null);
+  /** Whether the list was scrolled to its end when the user last moved it. */
+  const atEnd = useRef(true);
 
   const messages = messagesData?.messages ?? [];
 
@@ -89,14 +91,21 @@ export default function ChatScreen() {
           />
         )}
         contentContainerStyle={styles.list}
-        onContentSizeChange={() => {
+        scrollEventThrottle={16}
+        onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+          atEnd.current = contentOffset.y + layoutMeasurement.height >= contentSize.height - 20;
+        }}
+        onContentSizeChange={(_width, height) => {
           // Jump to the end only when a message actually arrived (or on first
-          // layout). Re-measurements caused by background refetches must not
+          // layout), or to stay there when the last bubble grows, e.g. by a
+          // reaction. Other re-measurements caused by background refetches must not
           // move the list — and must never yank the user out of history.
           const lastId = messages[messages.length - 1]?.id ?? null;
-          if (lastId && lastId !== lastScrolledId.current) {
+          if (lastId && (lastId !== lastScrolledId.current || atEnd.current)) {
             lastScrolledId.current = lastId;
-            listRef.current?.scrollToEnd({ animated: false });
+            // Not scrollToEnd: it computes from row heights measured before this
+            // change. Native code clamps the offset to the actual end.
+            listRef.current?.scrollToOffset({ offset: height, animated: false });
           }
         }}
       />

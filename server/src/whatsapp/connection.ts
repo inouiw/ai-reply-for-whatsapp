@@ -339,7 +339,13 @@ export class WhatsApp {
 
   private emitReaction(messageId: string | null | undefined, reaction: proto.IReaction): void {
     const event = messageId ? toReactionEvent(messageId, reaction) : null;
-    if (event) this.events.onReaction(event);
+    if (!event) return;
+    try {
+      this.events.onReaction(event);
+    } catch (error) {
+      // As in deliver(): a store failure must not bubble into Baileys' emitter.
+      logger.error({ err: error, messageId }, "failed to store reaction");
+    }
   }
 
   /**
